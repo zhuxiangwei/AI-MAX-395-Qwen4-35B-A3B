@@ -33,19 +33,19 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 项 | 值 |
 |---|---|
 | 模型 | `Qwen4-35B-A3B-BF16`，MoE 35B 总参 / 每 token 激活 3B，三分片 33.63 + 33.28 + 38.15 G（第三片含 engram 表）+ 独立 MTP 3.6 G；512K 上下文 |
-| 权重 | 双分片 `...-00001-of-00002.gguf`（40.53 G，主体+MTP）+ `...-00002-of-00002.gguf`（21.76 G，n-gram 表），ModelScope `unsloth/Qwen4-35B-A3B-GGUF` |
+| 权重 | 三分片 33.63 + 33.28 + 38.15 G（第三片含 engram 表）+ 独立 MTP 3.6 G，来源 `unsloth/Qwen4-35B-A3B-GGUF` |
 | mmproj | `mmproj-Qwen4-35B-A3B-BF16.gguf`（861 M） |
 | 引擎 | llama.cpp **v1.1.1**（`build-hip714-v1.1.1`；PR #33626 引入 Qwen4，内部架构 `qwen4exp`/`qwen4_moe`；v1.1.0 及更早报 `qwen4_moe is not supported`） |
 | 服务 | `llama-router.service` → `llama-router.sh`（router :8080，`--models-max 1`），模型参数在 `router-preset.ini` |
-| ctx / 预算 | **1048576（原生 1M）** / `reasoning-budget 262144`（模型卡：推理上限 262144、最终回复 131072） |
+| ctx / 预算 | **524288（512K，本机限用）** / `reasoning-budget 262144`（模型卡：推理上限 262144、最终回复 131072） |
 | 采样 | 思考模式 temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0 / repeat 1.0（模型卡值；非思考模式为 0.7 / 0.80 / 1.5，本机固定思考模式故不用） |
-| 草稿加速 | `spec-type draft-mtp` + `spec-draft-n-max 2`（内置 MTP 头，无 sidecar） |
-| 内存优化 | `load-mode mmap` + `lazy-mode on` + `override-tensor per_layer_token_embd=CPU`（20B n-gram 表走 CPU/磁盘按需读） |
-| KV cache | `cache-ram = 0` + `cache-idle-slots = 0` + `slot-prompt-similarity 0.8` |
+| 草稿加速 | `spec-type draft-mtp` + `spec-draft-n-max 2` + `spec-draft-model` 指向独立 `mtp-Qwen4-35B-A3B-BF16.gguf`（3.6 G） |
+| 内存优化 | `load-mode none` + `lazy-mode on` + `override-tensor per_layer_token_embd=CPU`（20B n-gram 表走 CPU/磁盘按需读） |
+| KV cache | `kv-unified 1` + `cache-ram = 0` + `cache-idle-slots = 0` |
 | 思考 | `reasoning = on`（= `enable_thinking=true`）+ `reasoning-effort xhigh` + `chat-template-kwargs {"preserve_thinking": true}` |
 | 视觉 | ✅ 图片 + 视频（实测红图答 "Red"，prompt 47 tok；预热后 `/v1/models` 模态补齐为 `[text,image,video]`）。视频走 PATH 中 ffmpeg 8.0.1 抽帧（默认 4 fps） |
 
-**模型 id 约定**：router 模式按 `--models-dir` 扫描文件名，分片模型的实际 id 是 `Qwen4-35B-A3B-BF16-00001-of-00003`（**带分片后缀**），preset 段名必须与之一致，否则参数不生效（会退回默认 4 slots / 1M ctx）。段另配请求别名 `Qwen4-35B-A3B-BF16`，可用短名调用但返回 id 仍为段名。第二分片被注册为 unloaded 幽灵项，不影响使用。传错模型名报 `model_not_found`。
+**模型 id 约定**：router 模式按 `--models-dir` 扫描文件名，分片模型的实际 id 是 `Qwen4-35B-A3B-BF16-00001-of-00003`（**带分片后缀**），preset 段名必须与之一致，否则参数不生效（会退回默认 4 slots / 1M ctx）。段另配请求别名 `Qwen4-35B-A3B-BF16`，可用短名调用但返回 id 仍为段名。其余分片注册为 unloaded 幽灵项，不影响使用。传错模型名报 `model_not_found`。
 
 **preset 组织**：`router-preset.ini` 内含两段（`[Qwen3.8-27B-UD-Q8_K_XL]` 与 `[Qwen4-35B-A3B-BF16-00001-of-00003]`），两模型共用同一 router、按需加载其一（`--models-max 1`）。本仓 `router-preset-qwen4.ini` 只含 35B 段，部署时把该段并入 `~/models/llamacpp/router-preset.ini`。BF16 段须 `load-mode none`（`mmap + override-tensor=CPU` 会卡死加载），`lazy-mode on`（表 38 G 常驻会贴边 124 G）。
 

@@ -36,7 +36,7 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 权重 | 三分片 33.63 + 33.28 + 38.15 G（第三片含 engram 表）+ 独立 MTP 3.6 G，来源 `unsloth/Qwen4-35B-A3B-GGUF` |
 | mmproj | `mmproj-Qwen4-35B-A3B-BF16.gguf`（861 M） |
 | 引擎 | llama.cpp **v1.1.1**（`build-hip714-v1.1.1`；PR #33626 引入 Qwen4，内部架构 `qwen4exp`/`qwen4_moe`；v1.1.0 及更早报 `qwen4_moe is not supported`） |
-| 服务 | `llama-router.service` → `llama-router.sh`（router :8080，`--models-max 1`），模型参数在 `router-preset.ini` |
+| 服务 | `llama-router.service` → `llama-router.sh`（router `--host 0.0.0.0` :8080，`--models-max 1`），模型参数在 `router-preset.ini`；内网 `http://192.168.3.123:8080/v1` 与公网 `https://dashenzhiyan.com/v1` 双入口 |
 | ctx / 预算 | **524288（512K，本机限用）** / `reasoning-budget 262144`（模型卡：推理上限 262144、最终回复 131072） |
 | 采样 | 思考模式 temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0 / repeat 1.0（模型卡值；非思考模式为 0.7 / 0.80 / 1.5，本机固定思考模式故不用） |
 | 草稿加速 | `spec-type draft-mtp` + `spec-draft-n-max 2` + `spec-draft-model` 指向独立 `mtp-Qwen4-35B-A3B-BF16.gguf`（3.6 G） |

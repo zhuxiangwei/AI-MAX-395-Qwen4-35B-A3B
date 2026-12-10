@@ -1,6 +1,6 @@
 # AI-MAX-395-Qwen4-35B-A3B — Qwen4-35B-A3B 本地推理部署工程
 
-AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B Q8 主力推理底座**（MoE 35B 总参 / 每 token 激活 3B，原生 1M 上下文，文本/图片/视频）。姊妹仓库：主仓 [AI-MAX-395](https://github.com/zhuxiangwei/AI-MAX-395)、[Qwen3.8](https://github.com/zhuxiangwei/AI-MAX-395-Qwen3.8)、[Hy4-flash](https://github.com/zhuxiangwei/AI-MAX-395-Hy4-flash)、[Inkling2mini](https://github.com/zhuxiangwei/AI-MAX-395-Inkling2mini)。
+AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B BF16 主力推理底座**（MoE 35B 总参 / 每 token 激活 3B，512K 上下文，文本/图片/视频；Q8 档已下线）。姊妹仓库：主仓 [AI-MAX-395](https://github.com/zhuxiangwei/AI-MAX-395)、[Qwen3.8](https://github.com/zhuxiangwei/AI-MAX-395-Qwen3.8)、[Hy4-flash](https://github.com/zhuxiangwei/AI-MAX-395-Hy4-flash)、[Inkling2mini](https://github.com/zhuxiangwei/AI-MAX-395-Inkling2mini)。
 
 仓库内容：**部署配置（router preset 段）、模型部署要点、实测性能基线**。
 
@@ -26,15 +26,15 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 
 ---
 
-## 2. Qwen4-35B-A3B Q8 · llama.cpp
+## 2. Qwen4-35B-A3B BF16 · llama.cpp
 
 ### 2.1 部署终态
 
 | 项 | 值 |
 |---|---|
-| 模型 | `Qwen4-35B-A3B-UD-Q8_K_XL`，MoE 35B 总参 / 每 token 激活 3B，另含 20B n-gram 表（PLE）+ 2B MTP；原生 1M 上下文 |
+| 模型 | `Qwen4-35B-A3B-BF16`，MoE 35B 总参 / 每 token 激活 3B，三分片 33.63 + 33.28 + 38.15 G（第三片含 engram 表）+ 独立 MTP 3.6 G；512K 上下文 |
 | 权重 | 双分片 `...-00001-of-00002.gguf`（40.53 G，主体+MTP）+ `...-00002-of-00002.gguf`（21.76 G，n-gram 表），ModelScope `unsloth/Qwen4-35B-A3B-GGUF` |
-| mmproj | `mmproj-Qwen4-35B-A3B-F16.gguf`（899 M） |
+| mmproj | `mmproj-Qwen4-35B-A3B-BF16.gguf`（861 M） |
 | 引擎 | llama.cpp **v1.1.1**（`build-hip714-v1.1.1`；PR #33626 引入 Qwen4，内部架构 `qwen4exp`/`qwen4_moe`；v1.1.0 及更早报 `qwen4_moe is not supported`） |
 | 服务 | `llama-router.service` → `llama-router.sh`（router :8080，`--models-max 1`），模型参数在 `router-preset.ini` |
 | ctx / 预算 | **1048576（原生 1M）** / `reasoning-budget 262144`（模型卡：推理上限 262144、最终回复 131072） |
@@ -45,31 +45,32 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 思考 | `reasoning = on`（= `enable_thinking=true`）+ `reasoning-effort xhigh` + `chat-template-kwargs {"preserve_thinking": true}` |
 | 视觉 | ✅ 图片 + 视频（实测红图答 "Red"，prompt 47 tok；预热后 `/v1/models` 模态补齐为 `[text,image,video]`）。视频走 PATH 中 ffmpeg 8.0.1 抽帧（默认 4 fps） |
 
-**模型 id 约定**：router 模式按 `--models-dir` 扫描文件名，分片模型的实际 id 是 `Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002`（**带分片后缀**），preset 段名必须与之一致，否则参数不生效（会退回默认 4 slots / 1M ctx）。第二分片也会被注册为独立条目（unloaded 幽灵项），不影响使用。传错模型名报 `model_not_found`。
+**模型 id 约定**：router 模式按 `--models-dir` 扫描文件名，分片模型的实际 id 是 `Qwen4-35B-A3B-BF16-00001-of-00003`（**带分片后缀**），preset 段名必须与之一致，否则参数不生效（会退回默认 4 slots / 1M ctx）。段另配请求别名 `Qwen4-35B-A3B-BF16`，可用短名调用但返回 id 仍为段名。第二分片被注册为 unloaded 幽灵项，不影响使用。传错模型名报 `model_not_found`。
 
-**preset 组织**：`router-preset.ini` 内含两段（`[Qwen3.8-27B-UD-Q8_K_XL]` 与 `[Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002]`），两模型共用同一 router、按需加载其一（`--models-max 1`）。本仓 `router-preset-qwen4.ini` 只含 35B 段，部署时把该段并入 `~/models/llamacpp/router-preset.ini`。
+**preset 组织**：`router-preset.ini` 内含两段（`[Qwen3.8-27B-UD-Q8_K_XL]` 与 `[Qwen4-35B-A3B-BF16-00001-of-00003]`），两模型共用同一 router、按需加载其一（`--models-max 1`）。本仓 `router-preset-qwen4.ini` 只含 35B 段，部署时把该段并入 `~/models/llamacpp/router-preset.ini`。BF16 段须 `load-mode none`（`mmap + override-tensor=CPU` 会卡死加载），`lazy-mode on`（表 38 G 常驻会贴边 124 G）。
 
 ⚠️ preset **不接受 `repetition-penalty`**（CLI 参数名是 `--repeat-penalty`，默认 1.00 = disabled，已满足模型卡要求，勿写入 preset 否则 router 初始化失败）。
 
 ### 2.2 内存账
 
-加载后 used 约 **72 G / 125 G**，available 约 53 G（KV 约 23 G）。30 层 Gated DeltaNet 状态固定不随 ctx 涨，仅 10 层 QSA 有 KV——这是 1M 上下文能落位的关键。
+512K + MTP 长任务实测 used **94 G / 124 G**，可用 30 G。30 层 Gated DeltaNet 状态固定不随 ctx 涨，仅 10 层 QSA 有 KV；第三分片 38.15 G 的 engram 表按 `lazy-mode on` 从 SSD 按需读，不常驻。
 
 ### 2.3 实测性能
 
 | 指标 | 值 |
 |---|---|
-| 样本 / TG 中位 | 280 请求 / **28.47 t/s**（另 57 次真实 agent 任务 28.47） |
-| PP 中位 | 231.41 t/s |
-| MTP 接受 | 67.5%（冒烟 80%） |
-| 峰值 ctx | 165K（大样本 198,171） |
-| TG 衰减 | 38.4→27.2（**−29%**，0–32K→128–200K） |
-| 最长单次 | 25,916 tok / TG 34.1 |
+| 样本 / TG 中位 | 327 任务 / **28.2 t/s**（0–50K），13.8（448K） |
+| PP 中位 | 296 t/s（0–50K）→ 52（448K） |
+| MTP 接受 | 0.69–0.77 全程稳定，与上下文长度无相关 |
+| ctx 范围 / 峰值 | 12,431–447,550（512K 的 85%） |
+| TG 衰减 | 28.2→13.8（**−51%**，12K→448K）；prefill **−82%** |
+| 生成量 / eval | 255,453 tok / 累计 4.1 h |
+| 最长单次 | 5,021 tok / 421 s / TG 11.9 |
 | 失败 / 截断 | 0 / 0 |
 
-冷读 ≥5k 占 7.1%，占 prefill 时间 53.3%；LCP 前缀命中 258/280（92.1%，相似度中位 0.995），prefill 仅占引擎计算 6.0%。
+LCP 前缀复用生效：prompt_n 增量中位 238 token（均值 749，最大 24,710），prefill 只占少量比例；engram 表 lazy 按需读未造成卡顿（MTP 稳定可证）。TG 衰减为 attention/带宽的架构性代价，扩 ctx 无收益，超长文档应走检索/分段。
 
-**选型定位**：日常多轮 agent 首选（TG 28.47、1M ctx、内存余量 41%、长上下文衰减仅 29%）。长文档**单轮**冷读用 Inkling（prefill 更快但 160K+ 极慢）；纯速度短上下文用 Hy4-Flash。
+**选型定位**：日常多轮 agent 首选（BF16 源精度无损、512K ctx、长任务内存 94 G 可用 30 G）。Q8 档已下线，历史基线 38–41→10.2 t/s（650K，−75%），BF16 起点低约 25% 但衰减率更低。长文档**单轮**冷读用 Inkling（prefill 更快但 160K+ 极慢）；纯速度短上下文用 Hy4-Flash。
 
 ## 3. 引擎构建（ROCm / gfx1151）
 
@@ -102,8 +103,8 @@ cmake --build build-hip714-v1.1.1 -j16
 | `router-preset-qwen4.ini` | 并入 `~/models/llamacpp/router-preset.ini` | 35B preset 段 |
 | `rocm-wait-devices.sh` | `~/scripts/` | ExecStartPre：开机后设备节点由 udev 延迟创建，显式轮询兜底 |
 
-模型权重不入库（体积原因）：双分片 + mmproj F16 从 ModelScope / hf-mirror.com 获取。
+模型权重不入库（体积原因）：BF16 三分片 + mmproj-BF16 + MTP-BF16 从 ModelScope / hf-mirror.com 获取。
 
 ---
 
-*硬件：AMD Ryzen AI Max+ 395 · 128 GB 统一内存（GTT 124G）· ROCm 7.14 · llama.cpp v1.1.1 + Qwen4-35B-A3B UD-Q8_K_XL（双分片 + 内置 MTP + mmproj F16）*
+*硬件：AMD Ryzen AI Max+ 395 · 128 GB 统一内存（GTT 124G）· ROCm 7.14 · llama.cpp v1.1.1 + Qwen4-35B-A3B BF16（三分片 + 独立 MTP + mmproj BF16）*

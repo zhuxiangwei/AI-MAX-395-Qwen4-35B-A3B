@@ -4,9 +4,9 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 
 姊妹仓库：主仓 [AI-MAX-395](https://github.com/zhuxiangwei/AI-MAX-395)、[Inkling2mini](https://github.com/zhuxiangwei/AI-MAX-395-Inkling2mini)、[Qwen3.8](https://github.com/zhuxiangwei/AI-MAX-395-Qwen3.8)、[Mistral-5-Nano](https://github.com/zhuxiangwei/AI-MAX-395-Mistral-5-Nano)、[Muse-Glimmer-1.5-30B](https://github.com/zhuxiangwei/AI-MAX-395-Muse-Glimmer-1.5-30B)、[Hy4.1-flash](https://github.com/zhuxiangwei/AI-MAX-395-Hy4.1-flash)、[MiniMax-H3](https://github.com/zhuxiangwei/AI-MAX-395-MiniMax-H3)。
 
-仓库内容：**部署终态、权重/引擎、实测性能基线、选型**。两个生产 run config 真源都在推理机（Strata：`~/.config/strata/runs/strata-qwen4-q8.json`；llama.cpp：`~/models/llamacpp/router-preset.ini`），含凭据与路径，**不入库**。
+仓库内容：**部署终态、权重/引擎、实测性能基线、选型，以及两档脱敏配置/服务副本**。生产真源在推理机（Strata：`~/.config/strata/runs/strata-qwen4-q8.json`；llama.cpp：`~/models/llamacpp/router-preset.ini` 的 Qwen4 段），仓库副本路径占位、密钥为占位符。
 
-> ⚠️ 本 README 已按 2026-12-27 状态重写。仓库内随附的 `router-preset-qwen4.ini` 是更早时期 **Q8 在 llama.cpp** 的 preset 段（Q8 已迁至 Strata，llama.cpp 侧现只保留 BF16 段），**勿再直接套用**；生产 preset 以推理机文件为准。
+> 2026-12-27 已同步：`router-preset-qwen4.ini` 更新为当前 **BF16 段**（替换旧 Q8 llama.cpp 段）；新增 `strata-qwen4-q8.json`（脱敏）、`strata-qwen4.service`、`strata-serve.sh`、`rocm-wait-devices.sh`、`logrotate-strata`。部署前替换占位符。
 
 **占位符约定**：
 
@@ -14,6 +14,8 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 |--------|--------|
 | `/home/user` | 实际部署用户的主目录（systemd **user** unit 里也可用 `%h`） |
 | `LLAMA_API_KEY` | 自行生成的随机密钥（环境变量注入 `llama-router.sh`，勿硬编码入库） |
+| `CHANGE_ME_TO_A_RANDOM_SECRET` | `strata-qwen4-q8.json` 的 `api_key`，换成随机密钥 |
+| `your-public-host.example` | 允许访问的公网入口域名（`allowed_hosts`） |
 
 ---
 
@@ -105,6 +107,31 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 - **Strata Q8_K_XL（根默认）**：日常 agent 编码与长上下文优先；1M 原生窗口、prefill/decode 显著占优，但 `--ple-io ram` 锁 ~21 GiB，内存 used 91 / available 33 GiB。
 - **llama.cpp BF16（互补）**：BF16 源精度无损、320K 窗口、加载后 109.40 GiB 固定占用（余量 3 GiB），长上下文能力弱于 Strata Q8，作为高精度互补/对照档；不要在 512K 下硬拉。
 - 两档共享同一套权重来源与模型家族，均只支持单并发；`qie_ai llamacpp` / `qie_ai strata qwen4` 切换，整机重启后换客户端模型名。
+
+---
+
+## 5. 仓库文件（脱敏副本）
+
+| 文件 | 部署位置 | 用途 |
+|------|---------|------|
+| `strata-qwen4-q8.json` | `~/.config/strata/runs/strata-qwen4-q8.json` | Strata Q8_K_XL 生产 config 脱敏副本（部署前替换占位符并 `chmod 600`） |
+| `strata-qwen4.service` | `~/.config/systemd/user/strata-qwen4.service` | Strata Q8 服务 unit（与其余四个 strata `Conflicts=` 互斥） |
+| `strata-serve.sh` | `~/scripts/strata-serve.sh` | 读 Control `active.json` 后 exec 活动组件的 `strata serve` |
+| `rocm-wait-devices.sh` | `~/scripts/rocm-wait-devices.sh` | ExecStartPre：等待 `/dev/kfd`、`/dev/dri/renderD*` |
+| `router-preset-qwen4.ini` | 并入 `~/models/llamacpp/router-preset.ini` | BF16 段（段名 `Qwen4-35B-A3B-BF16-00001-of-00003`）；同文件在 27B 仓库也有一份完整两段副本 |
+| `logrotate-strata` | `~/.config/logrotate/strata` | 轮转 `~/logs/strata/*.log`（远端文件名无 `logrotate-` 前缀） |
+
+```bash
+install -Dm600 strata-qwen4-q8.json ~/.config/strata/runs/strata-qwen4-q8.json
+install -Dm644 strata-qwen4.service ~/.config/systemd/user/strata-qwen4.service
+install -Dm755 strata-serve.sh rocm-wait-devices.sh ~/scripts/
+install -Dm644 logrotate-strata ~/.config/logrotate/strata
+# BF16 preset 段：把 router-preset-qwen4.ini 并入 ~/models/llamacpp/router-preset.ini
+systemctl --user daemon-reload
+# 推荐：在 WSL 用 qie_ai strata qwen4 切换（改自启 + 重启）；BF16 互补档用 qie_ai llamacpp
+```
+
+日志：Strata `~/logs/strata/run-qwen4.log` + `~/logs/strata/qwen4-engine.log`；llama.cpp `~/logs/llama/router.log`。切换后客户端模型名必须同步换：Q8 用 `lan-llm/qwen4-35b-a3b-ud-q8_k_xl`，BF16 用 `Qwen4-35B-A3B-BF16`（返回 id 带分片后缀）。
 
 ---
 

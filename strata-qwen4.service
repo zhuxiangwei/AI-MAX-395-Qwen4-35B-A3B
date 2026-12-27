@@ -1,0 +1,21 @@
+[Unit]
+Description=Strata server (Qwen4-35B-A3B UD-Q8_K_XL @ 1M, fp16 KV, MTP K=3 + Vision)
+Conflicts=strata-inkling.service strata-mistral.service strata-glimmer.service strata-hy4.service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/user/.config/strata/runs
+Environment=LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/core-7.14/lib
+ExecStartPre=/bin/bash /home/user/scripts/rocm-wait-devices.sh 90
+ExecStartPre=-/bin/bash -c 'p=$(ss -ltnp 2>/dev/null | grep ":8080" | grep -oE "pid=[0-9]+" | cut -d= -f2 | head -1); [ -n "$p" ] && kill $p && sleep 4 || true'
+ExecStart=/home/user/scripts/strata-serve.sh --engine strata --config /home/user/.config/strata/runs/strata-qwen4-q8.json --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=15
+StandardOutput=append:/home/user/logs/strata/run-qwen4.log
+StandardError=append:/home/user/logs/strata/run-qwen4.log
+
+[Install]
+WantedBy=default.target

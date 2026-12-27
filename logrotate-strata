@@ -1,0 +1,9 @@
+/home/user/logs/strata/*.log {
+    daily
+    rotate 14
+    compress
+    missingok
+    notifempty
+    copytruncate
+    delaycompress
+}

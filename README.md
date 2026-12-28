@@ -43,7 +43,7 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | ctx / KV | **1048576**（1M 原生上限，2026-12-27 拉满）；KV **fp16**（不降档）；`--parallel 1`、Vision on |
 | 加载 / 内存 | `--ple-io ram`：启动 7.3 s 内 mlock 整张 **21.76 GB** PLE 表（prompt/token 路径零 SSD 读）；`--vram-reserve-mib 512`、`--prefill 4096`；1M 实测 29 s 就绪，**used 91 GiB / available 33 GiB**，swap 40 KiB；`expert cache 10240 slots, 31.88 GiB of VRAM` 完整保留 |
 | 会话缓存 | `--conversation-cache-mib 24064` + SSD tier（`conversation-spill/`，显式 `--conversation-spill-mib 65536` = 64 GiB，引擎默认 32 GiB），仅停车会话 KV，不读权重 |
-| 采样 / 思考 | temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0；`reasoning_effort xhigh`、`reasoning_budget_tokens 131072`、`thinking on`、`ui_thinking_written on`（客户端 `max_tokens 262144`：思考 131072 + 回复余量 131072） |
+| 采样 / 思考 | temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0；`reasoning_effort xhigh`、`reasoning_budget_tokens 131072`、`thinking on`、`ui_thinking_written on`（Strata 服务端硬上限 `max_tokens 256000`：思考 131072 + 回复余量 124928；客户端传 262144 会被裁至 256000，opencode / WorkBuddy 已对齐 256000） |
 
 **1M 拉满冒烟**：128K 冷 prompt prefill **1383.6 t/s**、生成 64 tok **73.5 tok/s**、MTP 38/39；首次冷启动因 page cache 冷触发约 64 GB 存储读 / 81,616 major faults，同长度热态复测 0.0 MB 读 / 0 major faults。
 
@@ -60,7 +60,7 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 权重 | 三分片 **33.63 + 33.28 + 38.15 G**（第三片 40.96 G 含 n-gram engram 表，张量 `per_layer_token_embd.weight`）+ mmproj BF16 **861 M** + 独立 MTP BF16 **3.6 G**，来源 `unsloth/Qwen4-35B-A3B-GGUF` |
 | 引擎 | llama.cpp **v1.2.0**（`build-hip714-1.2.0`）+ ROCm 7.14.1 |
 | 服务 / 切换 | `llama-router.service` → `llama-router.sh`（与 27B 共用 router，`--models-max 1`，按需加载其一），`0.0.0.0:8080`；`qie_ai llamacpp` |
-| ctx / 预算 | **1048576**（1M，2026-12-28 回退 lazy 档后拉满）/ `reasoning-budget 131072`（推理 131072、客户端 `max_tokens 262144` 对齐 Q8 档） |
+| ctx / 预算 | **1048576**（1M，2026-12-28 回退 lazy 档后拉满）/ `reasoning-budget 131072`（推理 131072、客户端 `max_tokens 262144`；llama.cpp 侧无 256000 裁剪） |
 | 采样 / 思考 | temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0 / repeat 1.0；`reasoning on` + `reasoning-effort xhigh` + `chat-template-kwargs {"preserve_thinking": true}` |
 | 草稿 | `spec-type draft-mtp` + `spec-draft-n-max 2` + `spec-draft-model mtp-Qwen4-35B-A3B-BF16.gguf` |
 | 加载 | `load-mode none` + `lazy-mode on`（权重/PLE 数据按需从 SSD 读，page cache 可驱逐）+ `override-tensor per_layer_token_embd=CPU`；⚠️ `mmap + override-tensor=CPU` 会卡在加载阶段 |

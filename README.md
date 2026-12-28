@@ -1,6 +1,6 @@
 # AI-MAX-395-Qwen4-35B-A3B — Qwen4-35B-A3B 双档本地推理部署工程
 
-AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B（MoE 35B 总参 / 每 token 激活 3B）双档推理工程**：**UD-Q8_K_XL 走 Strata @ 1M（根默认）**，**BF16 走 llama.cpp @ 1M（互补档，2026-12-28 回退 lazy + cache-ram 16G）**。原生支持文本/图片/视频。
+AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B（MoE 35B 总参 / 每 token 激活 3B）双档推理工程**：**UD-Q8_K_XL 走 Strata @ 1M（根默认）**，**BF16 走 llama.cpp @ 1M（互补档，lazy + cache-ram 16G）**。原生支持文本/图片/视频。
 
 姊妹仓库：主仓 [AI-MAX-395](https://github.com/zhuxiangwei/AI-MAX-395)、[Inkling2mini](https://github.com/zhuxiangwei/AI-MAX-395-Inkling2mini)、[Qwen3.8](https://github.com/zhuxiangwei/AI-MAX-395-Qwen3.8)、[Mistral-5-Nano](https://github.com/zhuxiangwei/AI-MAX-395-Mistral-5-Nano)、[Muse-Glimmer-1.5-30B](https://github.com/zhuxiangwei/AI-MAX-395-Muse-Glimmer-1.5-30B)、[Hy4.1-flash](https://github.com/zhuxiangwei/AI-MAX-395-Hy4.1-flash)、[MiniMax-H3](https://github.com/zhuxiangwei/AI-MAX-395-MiniMax-H3)。
 
@@ -60,14 +60,14 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 权重 | 三分片 **33.63 + 33.28 + 38.15 G**（第三片 40.96 G 含 n-gram engram 表，张量 `per_layer_token_embd.weight`）+ mmproj BF16 **861 M** + 独立 MTP BF16 **3.6 G**，来源 `unsloth/Qwen4-35B-A3B-GGUF` |
 | 引擎 | llama.cpp **v1.2.0**（`build-hip714-1.2.0`）+ ROCm 7.14.1 |
 | 服务 / 切换 | `llama-router.service` → `llama-router.sh`（与 27B 共用 router，`--models-max 1`，按需加载其一），`0.0.0.0:8080`；`qie_ai llamacpp` |
-| ctx / 预算 | **1048576**（1M，2026-12-28 回退 lazy 档后拉满）/ `reasoning-budget 131072`（推理 131072、客户端 `max_tokens 262144`；llama.cpp 侧无 256000 裁剪） |
+| ctx / 预算 | **1048576**（1M，lazy 档）/ `reasoning-budget 131072`（推理 131072、客户端 `max_tokens 262144`；llama.cpp 侧无 256000 裁剪） |
 | 采样 / 思考 | temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0 / repeat 1.0；`reasoning on` + `reasoning-effort xhigh` + `chat-template-kwargs {"preserve_thinking": true}` |
 | 草稿 | `spec-type draft-mtp` + `spec-draft-n-max 2` + `spec-draft-model mtp-Qwen4-35B-A3B-BF16.gguf` |
 | 加载 | `load-mode none` + `lazy-mode on`（权重/PLE 数据按需从 SSD 读，page cache 可驱逐）+ `override-tensor per_layer_token_embd=CPU`；⚠️ `mmap + override-tensor=CPU` 会卡在加载阶段 |
 | KV | `kv-unified 1` + `cache-ram 16384` + `cache-idle-slots 1`；`parallel 1` + `slot-prompt-similarity 0.8` |
 | 视觉 | ✅ 图片 + 视频；冷启动 `/v1/models` 只报 `[text,image]`，媒体请求触发后补齐 video |
 
-**12-28 回退说明**：12-27 全量加载档（`lazy-mode off` / `cache-ram 0`）固定占用三分片 105.06 GiB + mmproj 0.84 + MTP 3.50 = **109.40 GiB**，124 GiB UMA 下 KV 余量仅 4–8 GiB，320K 是当时生产档（下表）；2026-12-28 撤回全量常驻、恢复 `lazy-mode on` + `cache-ram 16384`，上下文拉到 **1M**，`n_ctx_slot = 1048576` 25.9 s 就绪，13,679 prompt tok 压测 prefill 544.5 t/s / decode 34.6 t/s、可用 21.6 GB / swap 36 KiB（12-28 当日 1M lazy 真实长会话已实测至 550,129 累积上下文，见 §4.2b）。当时逐档实测：
+**1M lazy 档**：三分片 105.06 GiB + mmproj 0.84 + MTP 3.50 = **109.40 GiB** 固定占用，全量常驻档下 124 GiB UMA 仅余 4–8 GiB KV（512K 即打满），故生产用 `lazy-mode on` + `cache-ram 16384` + `ctx 1048576`，`n_ctx_slot = 1048576` 25.9 s 就绪，13,679 prompt tok 压测 prefill 544.5 t/s / decode 34.6 t/s、可用 21.6 GB / swap 36 KiB；长会话实测见 §4.2b。
 
 | ctx | 实测结果 |
 |---|---|
@@ -94,7 +94,7 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 
 ### 4.2 BF16 llama.cpp 性能
 
-> 以下大样本来自 **512K 窗口历史档（lazy-mode on，旧 512K baseline）**；12-27 曾收窄到 320K 全量加载，12-28 已回退 lazy + 1M，引用须带口径。
+> 以下为 512K 窗口档大样本（lazy-mode on）；引用须带口径。
 
 | 指标 | 值 |
 |---|---|
@@ -102,19 +102,19 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 | 16K 分档衰减（ctx 524,288 时期） | 0–16K **30.15** → 432–448K **14.77 t/s**（−51%），每档 ≥12 样本 |
 | 单会话 327 任务 | TG 中位 **28.2**（0–50K）→ **13.8**（448K），−51%；prefill 296→52（−82%）；MTP 接受率 **0.69–0.77** 全程稳定；峰值 ctx 447,550（85% of 512K）；255,453 tokens；失败/截断 0/0 |
 
-### 4.2b 12-28 1M lazy 长会话实测（当日 117 任务 / 382,482 生成 / truncated 0）
+### 4.2b 1M lazy 长会话实测（117 任务 / 382,482 生成 / truncated 0）
 
 | 段 | 时段 / 档 | 任务 / 生成 | 加权 TG | 累积 n_tokens | 已用内存中位 / 峰值 |
 |---|---|---|---:|---|---|
 | 51043 | 06:44–08:46，320K 全量常驻 | 33 / 151,019 | 21.95 | 8,708→240,625 | 123.4 / **124.1 GB**（顶格） |
-| 58031 | 08:57–09:00，1M lazy 回退压测 | 2 / 23 | 35.86 | 31→13,693 | 64.8 / 123.9 GB |
+| 58031 | 08:57–09:00，1M lazy 压测 | 2 / 23 | 35.86 | 31→13,693 | 64.8 / 123.9 GB |
 | 41199 | 12:43–17:52，**1M lazy** | 82 / 231,440 | 14.11 | 241,209→**550,129** | **106.4 / 107.5 GB**（可用约 16.5 G，稳定未顶格） |
 
-1M lazy 段按累积上下文分档 TG 中位：250–300K **17.62**（9 任务）→ 300–350K **17.59**（14）→ 350–400K **14.47**（9）→ 400–450K **15.20**（19）→ 450–500K **13.73**（15）→ 500–550K **12.07**（14，min 11.56 / max 14.48，零截断）。单次生成最大刷新为 **45,633**（320K 全量常驻档 task 1771，原记 32.8k），1M lazy 档最大 **20,209**（task 9723）。结论：1M lazy 已实测稳定跑到 ~550K 累积上下文（占 1M 52.5%），此前「≤400K 安全水位」可放宽至 ~550K（>550K 仍须分段观察）。
+1M lazy 段按累积上下文分档 TG 中位：250–300K **17.62**（9 任务）→ 300–350K **17.59**（14）→ 350–400K **14.47**（9）→ 400–450K **15.20**（19）→ 450–500K **13.73**（15）→ 500–550K **12.07**（14，min 11.56 / max 14.48，零截断）。单次生成最大 **45,633**（320K 全量常驻档 task 1771），1M lazy 档最大 **20,209**（task 9723）。安全水位 ~550K（>550K 须分段观察）。
 
-### 4.3 12-28 同提示词真实任务（回退 lazy + 1M 之前的两档实测）
+### 4.3 同提示词真实任务
 
-同一提示词（智能抄表审核，391 字）+ 同一张 1778×789 图片，各模型完整多轮 agent 任务；排除 hy4.1-flash、Inkling 第一把与 06:44 起在跑的 BF16 新任务。内存为忙时 `MemTotal−MemAvailable` 中位 / 峰值；填充 = 首请求冷读 prompt token ÷ prefill 耗时；生成 = 扣除 prefill 后纯解码（首请求 / 整轮加权）。
+同一提示词（智能抄表审核，391 字）+ 同一张 1778×789 图片，各模型完整多轮 agent 任务。内存为忙时 `MemTotal−MemAvailable` 中位 / 峰值；填充 = 首请求冷读 prompt token ÷ prefill 耗时；生成 = 扣除 prefill 后纯解码（首请求 / 整轮加权）。
 
 | 档位 | 内存 GB | 填充 t/s（token / 耗时） | 纯解码 t/s（首 / 整轮） | 首 token | 请求 / 生成 token / 墙钟 | 峰值 prompt | 草稿接受率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -126,7 +126,7 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 ### 4.4 选型
 
 - **Strata Q8_K_XL（根默认）**：日常 agent 编码与长上下文优先；1M 原生窗口、prefill/decode 显著占优，但 `--ple-io ram` 锁 ~21 GiB，内存 used 91 / available 33 GiB。
-- **llama.cpp BF16（互补）**：BF16 源精度无损、2026-12-28 起 1M 窗口 + `lazy-mode on` + `cache-ram 16384`（权重/PLE 数据按需从 SSD 读、不锁 109.40 GiB 常驻），冷读/长上下文弱于 Strata Q8，作为高精度互补/对照档。
+- **llama.cpp BF16（互补）**：BF16 源精度无损、1M 窗口 + `lazy-mode on` + `cache-ram 16384`（权重/PLE 数据按需从 SSD 读、不锁 109.40 GiB 常驻），冷读/长上下文弱于 Strata Q8，作为高精度互补/对照档。
 - 两档共享同一套权重来源与模型家族，均只支持单并发；`qie_ai llamacpp` / `qie_ai strata qwen4` 切换，整机重启后换客户端模型名。
 
 ---

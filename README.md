@@ -1,6 +1,6 @@
 # AI-MAX-395-Qwen4-35B-A3B — Qwen4-35B-A3B 双档本地推理部署工程
 
-AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B（MoE 35B 总参 / 每 token 激活 3B）双档推理工程**：**UD-Q8_K_XL 走 Strata @ 1M（根默认）**，**BF16 走 llama.cpp @ 320K（互补档）**。原生支持文本/图片/视频。
+AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-35B-A3B（MoE 35B 总参 / 每 token 激活 3B）双档推理工程**：**UD-Q8_K_XL 走 Strata @ 1M（根默认）**，**BF16 走 llama.cpp @ 1M（互补档，2026-12-28 回退 lazy + cache-ram 16G）**。原生支持文本/图片/视频。
 
 姊妹仓库：主仓 [AI-MAX-395](https://github.com/zhuxiangwei/AI-MAX-395)、[Inkling2mini](https://github.com/zhuxiangwei/AI-MAX-395-Inkling2mini)、[Qwen3.8](https://github.com/zhuxiangwei/AI-MAX-395-Qwen3.8)、[Mistral-5-Nano](https://github.com/zhuxiangwei/AI-MAX-395-Mistral-5-Nano)、[Muse-Glimmer-1.5-30B](https://github.com/zhuxiangwei/AI-MAX-395-Muse-Glimmer-1.5-30B)、[Hy4.1-flash](https://github.com/zhuxiangwei/AI-MAX-395-Hy4.1-flash)、[MiniMax-H3](https://github.com/zhuxiangwei/AI-MAX-395-MiniMax-H3)。
 
@@ -51,7 +51,7 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 
 ---
 
-## 3. 档位二：BF16 · llama.cpp @ 320K（互补档）
+## 3. 档位二：BF16 · llama.cpp @ 1M（互补档，lazy 档）
 
 | 项 | 值 |
 |---|---|
@@ -60,14 +60,14 @@ AMD Ryzen AI Max+ 395（Strix Halo）128 GB 统一内存推理机上的 **Qwen4-
 | 权重 | 三分片 **33.63 + 33.28 + 38.15 G**（第三片 40.96 G 含 n-gram engram 表，张量 `per_layer_token_embd.weight`）+ mmproj BF16 **861 M** + 独立 MTP BF16 **3.6 G**，来源 `unsloth/Qwen4-35B-A3B-GGUF` |
 | 引擎 | llama.cpp **v1.2.0**（`build-hip714-1.2.0`）+ ROCm 7.14.1 |
 | 服务 / 切换 | `llama-router.service` → `llama-router.sh`（与 27B 共用 router，`--models-max 1`，按需加载其一），`0.0.0.0:8080`；`qie_ai llamacpp` |
-| ctx / 预算 | **327680**（320K，全量加载档生产值）/ `reasoning-budget 131072`（推理 131072、最终回复 65536；客户端 `max_tokens 196608`） |
+| ctx / 预算 | **1048576**（1M，2026-12-28 回退 lazy 档后拉满）/ `reasoning-budget 131072`（推理 131072、客户端 `max_tokens 262144` 对齐 Q8 档） |
 | 采样 / 思考 | temp 1.0 / top_p 0.95 / top_k 20 / min_p 0 / presence 0 / repeat 1.0；`reasoning on` + `reasoning-effort xhigh` + `chat-template-kwargs {"preserve_thinking": true}` |
 | 草稿 | `spec-type draft-mtp` + `spec-draft-n-max 2` + `spec-draft-model mtp-Qwen4-35B-A3B-BF16.gguf` |
-| 加载 | `load-mode none` + `lazy-mode off` + `override-tensor per_layer_token_embd=CPU`（engram 表全量钉 CPU RAM）；⚠️ `mmap + override-tensor=CPU` 会卡在加载阶段 |
-| KV | `kv-unified 1` + `cache-ram 0` + `cache-idle-slots 0`；`parallel 1` + `slot-prompt-similarity 0.8` |
+| 加载 | `load-mode none` + `lazy-mode on`（权重/PLE 数据按需从 SSD 读，page cache 可驱逐）+ `override-tensor per_layer_token_embd=CPU`；⚠️ `mmap + override-tensor=CPU` 会卡在加载阶段 |
+| KV | `kv-unified 1` + `cache-ram 16384` + `cache-idle-slots 1`；`parallel 1` + `slot-prompt-similarity 0.8` |
 | 视觉 | ✅ 图片 + 视频；冷启动 `/v1/models` 只报 `[text,image]`，媒体请求触发后补齐 video |
 
-**为什么是 320K**（12-27 全量加载实测，固定占用：三分片 105.06 GiB + mmproj 0.84 + MTP 3.50 = **109.40 GiB**，124 GiB UMA 下 KV 余量仅 4–8 GiB）：
+**12-28 回退说明**：12-27 全量加载档（`lazy-mode off` / `cache-ram 0`）固定占用三分片 105.06 GiB + mmproj 0.84 + MTP 3.50 = **109.40 GiB**，124 GiB UMA 下 KV 余量仅 4–8 GiB，320K 是当时生产档（下表）；2026-12-28 撤回全量常驻、恢复 `lazy-mode on` + `cache-ram 16384`，上下文拉到 **1M**，`n_ctx_slot = 1048576` 25.9 s 就绪，13,679 prompt tok 压测 prefill 544.5 t/s / decode 34.6 t/s、可用 21.6 GB / swap 36 KiB（满 1M 长会话仍须观察内存余量）。当时逐档实测：
 
 | ctx | 实测结果 |
 |---|---|
@@ -94,7 +94,7 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 
 ### 4.2 BF16 llama.cpp 性能
 
-> 以下大样本来自 **512K 窗口历史档（lazy-mode on，旧 512K baseline）**，生产已收窄到 320K 全量加载；引用须带口径。
+> 以下大样本来自 **512K 窗口历史档（lazy-mode on，旧 512K baseline）**；12-27 曾收窄到 320K 全量加载，12-28 已回退 lazy + 1M，引用须带口径。
 
 | 指标 | 值 |
 |---|---|
@@ -102,21 +102,21 @@ llama.cpp 长上下文受限于 gfx1151/HIP 无 `Flash Attention over K/V rows` 
 | 16K 分档衰减（ctx 524,288 时期） | 0–16K **30.15** → 432–448K **14.77 t/s**（−51%），每档 ≥12 样本 |
 | 单会话 327 任务 | TG 中位 **28.2**（0–50K）→ **13.8**（448K），−51%；prefill 296→52（−82%）；MTP 接受率 **0.69–0.77** 全程稳定；峰值 ctx 447,550（85% of 512K）；255,453 tokens；失败/截断 0/0 |
 
-### 4.3 12-28 同提示词真实任务（两档当前部署态）
+### 4.3 12-28 同提示词真实任务（回退 lazy + 1M 之前的两档实测）
 
 同一提示词（智能抄表审核，391 字）+ 同一张 1778×789 图片，各模型完整多轮 agent 任务；排除 hy4.1-flash、Inkling 第一把与 06:44 起在跑的 BF16 新任务。内存为忙时 `MemTotal−MemAvailable` 中位 / 峰值；填充 = 首请求冷读 prompt token ÷ prefill 耗时；生成 = 扣除 prefill 后纯解码（首请求 / 整轮加权）。
 
 | 档位 | 内存 GB | 填充 t/s（token / 耗时） | 纯解码 t/s（首 / 整轮） | 首 token | 请求 / 生成 token / 墙钟 | 峰值 prompt | 草稿接受率 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Strata Q8_K_XL @1M** | **92.1 / 92.1** | **1441.8**（8,579 / 5.95 s） | **66.4 / 66.1** | 5.95 s | 35 / 82,399 / 25.5 min | 143,345 | 72.6% |
-| **llama.cpp BF16 @320K** | **123.5 / 124.2** | **390.2**（8,514 / 21.8 s） | **30.8 / 24.2** | 21.8 s | 60* / 83,245* / 66.7 min | 16,023* | 78.1% |
+| **llama.cpp BF16 @320K（全量常驻历史档）** | **123.5 / 124.2** | **390.2**（8,514 / 21.8 s） | **30.8 / 24.2** | 21.8 s | 60* / 83,245* / 66.7 min | 16,023* | 78.1% |
 
 \* llama.cpp `print_timing` 仅周期性打印完整 `prompt eval` + `eval` 行，请求数 / 生成量 / 峰值 prompt 为完整计时样本口径。Q8 档填充与生成双第一、内存仅排第三（六模型横评中综合性价比最优）；BF16 档内存贴近 124 GiB GTT 上限，冷填充比 Strata Q8 慢 3.7×、生成仅其 1/2.2。六档零取消、零 length 截断。
 
 ### 4.4 选型
 
 - **Strata Q8_K_XL（根默认）**：日常 agent 编码与长上下文优先；1M 原生窗口、prefill/decode 显著占优，但 `--ple-io ram` 锁 ~21 GiB，内存 used 91 / available 33 GiB。
-- **llama.cpp BF16（互补）**：BF16 源精度无损、320K 窗口、加载后 109.40 GiB 固定占用（余量 3 GiB），长上下文能力弱于 Strata Q8，作为高精度互补/对照档；不要在 512K 下硬拉。
+- **llama.cpp BF16（互补）**：BF16 源精度无损、2026-12-28 起 1M 窗口 + `lazy-mode on` + `cache-ram 16384`（权重/PLE 数据按需从 SSD 读、不锁 109.40 GiB 常驻），冷读/长上下文弱于 Strata Q8，作为高精度互补/对照档。
 - 两档共享同一套权重来源与模型家族，均只支持单并发；`qie_ai llamacpp` / `qie_ai strata qwen4` 切换，整机重启后换客户端模型名。
 
 ---
@@ -146,4 +146,4 @@ systemctl --user daemon-reload
 
 ---
 
-*硬件：AMD Ryzen AI Max+ 395 · 128 GB 统一内存（GTT 124G）· ROCm 7.14.1 · Strata 0.2.44 / Control 0.1.96 / strata-q4-lite 0.1.94（Q8_K_XL @ 1M + MTP3 + Vision）· llama.cpp v1.2.0 / build-hip714-1.2.0（BF16 三分片 @ 320K + MTP-BF16 + mmproj BF16）*
+*硬件：AMD Ryzen AI Max+ 395 · 128 GB 统一内存（GTT 124G）· ROCm 7.14.1 · Strata 0.2.44 / Control 0.1.96 / strata-q4-lite 0.1.94（Q8_K_XL @ 1M + MTP3 + Vision）· llama.cpp v1.2.0 / build-hip714-1.2.0（BF16 三分片 @ 1M + lazy + cache-ram 16G + MTP-BF16 + mmproj BF16）*
